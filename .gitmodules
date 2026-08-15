@@ -1,0 +1,3 @@
+[submodule "dependencies/par2cmdline"]
+	path = dependencies/par2cmdline
+	url = https://github.com/Parchive/par2cmdline.git

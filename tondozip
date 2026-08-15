@@ -1,0 +1,223 @@
+#!/bin/bash
+
+# Exit immediately if a command exits with a non-zero status,
+# treat unset variables as an error, and prevent errors in pipelines from being masked.
+set -euo pipefail
+
+# Function to display usage information
+usage() {
+    cat << EOF
+Usage: $0 <command> [options] <target>
+
+Commands:
+  a, add       Create an archive from specified files or directories.
+  x, extract   Extract an existing archive.
+
+Options for 'add' command:
+  -p, --par2-opts "<options>"    Additional options for PAR2 (e.g., "-r10% -n5").
+  -h, --help                     Display this help message.
+
+Options for 'extract' command:
+  -h, --help                     Display this help message.
+
+Examples:
+  $0 add -p "-r10% -n5" archive_name /path/to/files
+  $0 extract archive_name.tar
+EOF
+}
+
+# Function to handle errors
+error_exit() {
+    echo "Error: $1" >&2
+    exit 1
+}
+
+# 7z compression function with predefined settings
+7zonroids() {
+    if [ $# -lt 3 ]; then
+        exit 1
+    fi
+    local password=$1
+    shift
+    7z a -t7z -m0=lzma -mx=9 -mfb=64 -md=32m -ms=on -p"$password" -mhe "$@"
+}
+
+# Function to create an archive
+add_archive() {
+    local par2_options=""
+    local archive_name=""
+    local password=""
+    local files_to_archive=()
+
+    # Parse options
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -p|--par2-opts)
+                shift
+                par2_options="$1"
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                # Assume first non-option argument is archive_name
+                if [ -z "$archive_name" ]; then
+                    archive_name="$1"
+                else
+                    files_to_archive+=("$1")
+                fi
+                ;;
+        esac
+        shift
+    done
+
+     #get password
+    echo "Please enter your password:"
+    read -r password
+
+    # Validate arguments
+    if [ -z "$archive_name" ] || [ ${#files_to_archive[@]} -eq 0 ]; then
+        usage
+        error_exit "Invalid arguments for 'add' command."
+    fi
+
+    # Resolve absolute paths
+    archive_name=$(realpath -m "$archive_name")
+
+    local base_name
+    base_name=$(basename "$archive_name")
+    local archive_dir="${base_name%%.*}"
+
+    echo "Creating archive '$base_name' from specified files..."
+
+    # Compress files into .7z archive
+    7zonroids "$password" "$base_name.7z" "${files_to_archive[@]}" -sdel
+
+    # Create directory to hold .7z and PAR2 files
+    mkdir -pv "$archive_dir"
+
+    # Move .7z archive into the directory
+    mv -v "$base_name.7z" "$archive_dir/"
+
+    cd "$archive_dir"
+
+    # Create PAR2 recovery files
+    if [ -n "$par2_options" ]; then
+        par2 c "$par2_options" "${base_name%%.*}.7z"
+    else
+        par2 c "${base_name%%.*}.7z"
+    fi
+
+    cd ..
+
+    # Create tar archive with .tond extension for standardization
+    tar -cf "${base_name%%.*}.tond" "$archive_dir"
+
+    # Clean up the directory after archiving
+    rm -rvf "$archive_dir"
+
+    echo "Archive created successfully at: ${base_dir:-.}/${base_name%%.*}.tond"
+}
+
+# Function to extract an archive
+extract_archive() {
+    local tar_file=""
+    local archive_name=""
+    local archive_dir=""
+    local password=""
+
+    # Parse options
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                tar_file="$1"
+                ;;
+        esac
+        shift
+    done
+
+
+     #get password
+    echo "Please enter your password:"
+    read -r password
+
+    # Validate arguments
+    if [ -z "$tar_file" ]; then
+        usage
+        error_exit "No archive file specified for extraction."
+    fi
+
+    if [ ! -f "$tar_file" ]; then
+        error_exit "File '$tar_file' does not exist."
+    fi
+
+     # Validate the .tond extension
+    if [[ "$tar_file" != *.tond ]]; then
+        error_exit "Invalid archive format. Expected a .tond file."
+    fi
+
+    # Resolve absolute path
+    tar_file=$(realpath "$tar_file")
+    base_name=$(basename "$tar_file")
+    archive_name="${base_name%%.*}"
+
+    echo "Extracting archive '$base_name'..."
+
+    # Extract tar archive
+    tar -xf "$tar_file"
+
+    cd "$archive_name" || error_exit "Failed to enter directory '$archive_name'."
+
+    # Verify PAR2 files
+    if par2 v -- *.par2; then
+        echo "PAR2 verification successful. No repairs needed."
+    else
+        echo "PAR2 verification failed. Attempting repair..."
+        if par2 r -- *.par2; then
+            echo "Repair successful."
+        else
+            error_exit "PAR2 repair failed. Archive may be corrupted."
+        fi
+    fi
+
+    # Remove PAR2 files after successful verification/repair
+    find . -type f -name "*.par2" -exec rm {} +
+
+    # Extract the .7z archive
+    7z x "${archive_name}.7z" -p"$password"
+
+    echo "Extraction completed successfully."
+
+    # Remove the 7z archive after successful extraction
+    rm -f "${archive_name}.7z"
+}
+
+# Main script logic
+if [ $# -lt 1 ]; then
+    usage
+    exit 1
+fi
+
+command="$1"
+shift
+
+case "$command" in
+    a|add)
+        add_archive "$@"
+        ;;
+    x|extract)
+        extract_archive "$@"
+        ;;
+    -h|--help)
+        usage
+        ;;
+    *)
+        usage
+        error_exit "Unknown command: $command"
+        ;;
+esac
